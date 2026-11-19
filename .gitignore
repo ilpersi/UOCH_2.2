@@ -1,1 +1,5 @@
 build/
+vs.net/.vs/
+vs.net/Debug/
+vs.net/Release/
+*.vcxproj.user
