@@ -79,8 +79,10 @@ BEGIN
     EDITTEXT        EDIT_PATH,12,12,240,12,ES_MULTILINE | ES_AUTOHSCROLL | 
                     ES_READONLY
     PUSHBUTTON      "...",BUTTON_PATH,258,18,12,6
-    CONTROL         "Necro logo",CHECK_LOGO,"Button",BS_AUTOCHECKBOX | 
-                    WS_TABSTOP,162,84,48,8
+    CONTROL         "Logo",CHECK_LOGO,"Button",BS_AUTOCHECKBOX |
+                    WS_TABSTOP,162,84,30,8
+    CONTROL         "ilpersi",EDIT_LOGO,"Edit",ES_AUTOHSCROLL | WS_BORDER |
+                    WS_TABSTOP,194,82,70,12
     CONTROL         "Disable client SPAM checks",CHECK_SPAM,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,12,96,110,8
     CONTROL         "Developer dump",CHECK_DEV,"Button",BS_AUTOCHECKBOX | 

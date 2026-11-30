@@ -41,6 +41,10 @@ unsigned int ImageBase = 0;
 unsigned int EntryPoint = 0;
 unsigned int TimeDateStamp = 0;
 
+/* the logo is written over this client text, so it can't be longer than it */
+static const char VersionText[] = "UO Version %s";
+#define LOGO_MAXLEN (sizeof(VersionText) - 1)
+
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, INT nCmdShow)
 {
@@ -69,6 +73,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT wMsg, WPARAM wParam, LPARAM lParam)
 
 			/* the necro logo is on by default, untick it to keep the client's "UO Version %s" */
 			SendMessage(GetDlgItem(CurWnd, CHECK_LOGO), BM_SETCHECK, BST_CHECKED, 0);
+			SendMessage(GetDlgItem(CurWnd, EDIT_LOGO), EM_LIMITTEXT, LOGO_MAXLEN, 0);
 
 			/* see if we can open uo's registry key */
 			if(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Origin Worlds Online\\Ultima Online\\1.0", 0, KEY_READ, &Key) != ERROR_SUCCESS)
@@ -111,6 +116,12 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT wMsg, WPARAM wParam, LPARAM lParam)
 					/* set it */
 					SetDlgItemText(CurWnd, EDIT_PATH, ClientPath);
 
+					return TRUE;
+				}break;
+				case CHECK_LOGO:
+				{
+					/* the logo text is only used when the logo is ticked */
+					EnableWindow(GetDlgItem(CurWnd, EDIT_LOGO), IsDlgButtonChecked(CurWnd, CHECK_LOGO) == BST_CHECKED);
 					return TRUE;
 				}break;
 				case BUTTON_PATCH:
@@ -1715,16 +1726,59 @@ void RemoveSpamCheck(void)
 
 void AddNecroLogo(void)
 {
-	/* find "UO Version %s" and write "ilpersi" on top of it ;) */
+	/* find "UO Version %s" and write the logo text from the dialog on top of it ;) */
 
 	unsigned int VersionPos = -1;
+	char Logo[256];
+	BOOL HasVersion = FALSE;
+	int i = 0;
 
-	VersionPos = FleXSearch("UO Version %s", ClientBuf, (DWORD)strlen("UO Version %s"), ClientSize, 0, 0xCC, 1); 
+	GetDlgItemText(CurWnd, EDIT_LOGO, Logo, sizeof(Logo));
+
+	if(Logo[0] == '\0')
+	{
+		TextBoxCat(CurWnd, TEXT_DUMP, "Logo: The logo text is empty, nothing to write\r\n");
+		return;
+	}
+
+	if(strlen(Logo) > LOGO_MAXLEN)
+	{
+		TextBoxCat(CurWnd, TEXT_DUMP, "Logo: \"%s\" is longer than %d characters, the logo can't be added\r\n", Logo, (int)LOGO_MAXLEN);
+		return;
+	}
+
+	/*
+	* the client formats the text with its version, so the only safe % are
+	* one %s (the version) and %% (a percent sign)
+	*/
+	for(i = 0; Logo[i] != '\0'; i++)
+	{
+		if(Logo[i] != '%')
+			continue;
+
+		if(Logo[i + 1] == '%')
+			i++;
+		else if(Logo[i + 1] == 's' && !HasVersion)
+		{
+			HasVersion = TRUE;
+			i++;
+		}
+		else
+		{
+			TextBoxCat(CurWnd, TEXT_DUMP, "Logo: \"%s\" can only use %%s once and %%%% for a percent sign, the logo can't be added\r\n", Logo);
+			return;
+		}
+	}
+
+	VersionPos = FleXSearch((BYTE*)VersionText, ClientBuf, LOGO_MAXLEN, ClientSize, 0, 0xCC, 1);
 
 	if(VersionPos == -1)
 		TextBoxCat(CurWnd, TEXT_DUMP, "Logo: Couldn't find \"UO Version %%s\"... the logo can't be added :(\r\n");
 	else
-		strcpy(ClientBuf + VersionPos, "ilpersi");
+	{
+		strcpy((char*)ClientBuf + VersionPos, Logo);
+		TextBoxCat(CurWnd, TEXT_DUMP, "Logo: Wrote \"%s\" @%X\r\n", Logo, VersionPos);
+	}
 
 	return;
 }
