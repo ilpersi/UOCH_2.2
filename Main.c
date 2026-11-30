@@ -403,11 +403,18 @@ void DeveloperDump(void)
 		FileVersionFound = TRUE;
 	}
 
-	VersionPos = FleXSearch("1.25.", ClientBuf, 5, ClientSize, 0, 0x100, 1);
-	if(VersionPos == -1)
-		VersionPos = FleXSearch("1.26.", ClientBuf, 5, ClientSize, 0, 0x100, 1);
-	if(VersionPos == -1)
-		VersionPos = FleXSearch("2.0.", ClientBuf, 4, ClientSize, 0, 0x100, 1);
+	/*
+	* 7.x clients use the VERSIONINFO below. don't look for these strings in them,
+	* 7.0.119+ clients have a "2.0." of a library that would be taken for the client's version
+	*/
+	if(!FileVersionFound || HIWORD(FileVersionMS) < 7)
+	{
+		VersionPos = FleXSearch("1.25.", ClientBuf, 5, ClientSize, 0, 0x100, 1);
+		if(VersionPos == -1)
+			VersionPos = FleXSearch("1.26.", ClientBuf, 5, ClientSize, 0, 0x100, 1);
+		if(VersionPos == -1)
+			VersionPos = FleXSearch("2.0.", ClientBuf, 4, ClientSize, 0, 0x100, 1);
+	}
 
 	if(VersionPos != -1)
 		strcpy(ClientVersion, (const char*)(ClientBuf + VersionPos));
@@ -430,7 +437,7 @@ void DeveloperDump(void)
 			memcpy(&ThirdID, (void*)(ClientBuf + VersionpushPos - 5), 1);
 			/* copy the string's offset	*/
 			memcpy(&StringIDPos, (void*)(ClientBuf + VersionpushPos - 10), 4);
-			StringIDPos -= ImageBase; /* remove the base as from being "in memory" */
+			StringIDPos = RvaToOffset(ClientBuf, ClientSize, StringIDPos - ImageBase); /* from "in memory" to the file */
 
 			sprintf(ClientVersion, "%d.%d.%d%s", FirstID, MiddleID, ThirdID, ClientBuf + StringIDPos);
 		}
@@ -443,6 +450,8 @@ void DeveloperDump(void)
 	CryptPos = FleXSearch(CryptSig, ClientBuf, sizeof(CryptSig), ClientSize, 0, 0x100, 1);
 	if(CryptPos == -1)
 		CryptPos = FleXSearch(CryptSig2, ClientBuf, sizeof(CryptSig2), ClientSize, 0, 0x100, 1);
+	if(CryptPos == -1)
+		CryptPos = FindLoginCryptSig3(NULL);
 
 	if(CryptPos == -1)
 		TextBoxCat(CurWnd, TEXT_DUMP, "Dev dump: Could not find the crypt signature\r\n");
@@ -681,6 +690,26 @@ void RemoveMultiProtection(void)
 	* 
 	* find a reference to "Another instance of UO is already running."
 	* and patch the first JNZ XXX above it to JMP (75 -> EB)
+	*
+	* client 7.0.119.0
+	* there's no check at all. WinMain still looks for the window and creates
+	* the "UoClientApp" mapping, but never reads the results:
+	* 00465601  |. 6A 00          PUSH 0                                   ; /Title = NULL
+	* 00465603  |. 68 64729000    PUSH client_b.00907264                   ; |Class = "Ultima Online"
+	* 00465608  |. FF15 18B68A00  CALL NEAR DWORD PTR DS:[<&USER32.FindWindowA>]
+	* 0046560E  |. 6A 01          PUSH 1                                   ;  EAX is overwritten
+	* 00465610  |. FF15 F8B48A00  CALL NEAR DWORD PTR DS:[<&SDL2.SDL_Init>]
+	* ...
+	* 00465A46  |. FF15 98B28A00  CALL NEAR DWORD PTR DS:[<&KERNEL32.CreateFileMappingA>] ; "UoClientApp"
+	* 00465A4C  |. 8BF0           MOV ESI,EAX
+	* 00465A4E  |. 85F6           TEST ESI,ESI
+	* 00465A50  |. 74 06          JE SHORT client_b.00465A58
+	* 00465A52  |. FF15 ECB28A00  CALL NEAR DWORD PTR DS:[<&KERNEL32.GetLastError>] ;  EAX is never read
+	* ...
+	* 00465A63  |. 56             PUSH ESI                                 ; /hObject
+	* 00465A64  |. FF15 D4B28A00  CALL NEAR DWORD PTR DS:[<&KERNEL32.CloseHandle>]
+	*
+	* if a 7.x client (it has "UoClientApp") has neither message, there's nothing to patch
 	*/
 
 	unsigned char CmpeaxSig[3] = { 0x85, 0xC0, 0x74 };
@@ -695,6 +724,13 @@ void RemoveMultiProtection(void)
 		/* 7.x clients don't have this message, they ask instead */
 		if(RemoveMultiPrompt())
 			return;
+
+		/* 7.0.119+ clients don't even ask */
+		if(FleXSearch("UoClientApp", ClientBuf, sizeof("UoClientApp"), ClientSize, 0, 0x100, 1) != -1)
+		{
+			TextBoxCat(CurWnd, TEXT_DUMP, "Multi: This client doesn't check for other clients, nothing to patch\r\n");
+			return;
+		}
 
 		TextBoxCat(CurWnd, TEXT_DUMP, "Multi: Could not find \"Another copy of UO is already running!\" return was %d\r\n", AnothercopyPos);
 		return;
@@ -845,12 +881,26 @@ void RemoveNightCheck(void)
 	*
 	* same thing, but there's no AND to patch
 	* change the MOVZX EAX,CL to XOR EAX,EAX - NOP (0F B6 C1 -> 33 C0 90)
+	*
+	* client 7.0.119.0
+	* 006EFE6B  |. 8A45 FF        MOV AL,BYTE PTR SS:[EBP-1]
+	* 006EFE6E  |. 83C4 08        ADD ESP,8
+	* 006EFE71  |. 0FB6C8         MOVZX ECX,AL
+	* 006EFE74  |. 390D A8AADA00  CMP DWORD PTR DS:[DAAAA8],ECX
+	* 006EFE7A  |. 74 27          JE SHORT client_b.006EFEA3
+	* 006EFE7C  |. 3C 1F          CMP AL,1F
+	* 006EFE7E  |. 73 23          JNB SHORT client_b.006EFEA3
+	* 006EFE80  |. 890D A8AADA00  MOV DWORD PTR DS:[DAAAA8],ECX
+	*
+	* the registers are swapped, change the MOVZX ECX,AL to XOR ECX,ECX - NOP (0F B6 C8 -> 33 C9 90)
 	*/
 
 	unsigned char LightSig[11] = { 0x25, 0xFF, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x0C, 0x3B, 0xC8, 0x74 };
 	unsigned char LightSig2[8] = { 0x25, 0xFF, 0x00, 0x00, 0x00, 0x3B, 0xC8, 0x74 };
 	unsigned char LightSig3[18] = { 0x0F, 0xB6, 0xC1, 0x83, 0xC4, 0x0C, 0x39, 0x05, 0xCC, 0xCC, 0xCC, 0xCC, 0x74, 0xCC, 0x80, 0xF9, 0x1F, 0x73 };
+	unsigned char LightSig4[14] = { 0x0F, 0xB6, 0xC8, 0x39, 0x0D, 0xCC, 0xCC, 0xCC, 0xCC, 0x74, 0xCC, 0x3C, 0x1F, 0x73 };
 	unsigned char XorEax[3] = { 0x33, 0xC0, 0x90 };
+	unsigned char XorEcx[3] = { 0x33, 0xC9, 0x90 };
 	unsigned int LightPos = -1;
 
 	/* search for both sigs */
@@ -865,6 +915,15 @@ void RemoveNightCheck(void)
 		if(LightPos != -1)
 		{
 			memcpy(ClientBuf + LightPos, XorEax, sizeof(XorEax));
+			TextBoxCat(CurWnd, TEXT_DUMP, "Night hack: Patched with xor @%08X\r\n", LightPos);
+			return;
+		}
+
+		/* 7.0.119+ clients */
+		LightPos = FleXSearch(LightSig4, ClientBuf, sizeof(LightSig4), ClientSize, 0, 0xCC, 1);
+		if(LightPos != -1)
+		{
+			memcpy(ClientBuf + LightPos, XorEcx, sizeof(XorEcx));
 			TextBoxCat(CurWnd, TEXT_DUMP, "Night hack: Patched with xor @%08X\r\n", LightPos);
 			return;
 		}
@@ -942,10 +1001,32 @@ void RemoveNameProtection(void)
 	* in a range of 32 bytes before the "too short" PUSH and patch the JGE (0x7D) to JMP (0xEB)
 	* the cool names protection is the same
 	*/
+	/*
+	* client 7.0.119.0
+	* 00490ACD  |> 83FE 02        CMP ESI,2
+	* 00490AD0  |. 0F8C E0010000  JL client_b.00490CB6
+	* 00490AD6  |. 8B8F 64010000  MOV ECX,DWORD PTR DS:[EDI+164]
+	* 00490ADC  |. 81C1 B0010000  ADD ECX,1B0
+	* 00490AE2  |. E8 89562300    CALL client_b.006C6170
+	* 00490AE7  |. 85C0           TEST EAX,EAX
+	* 00490AE9  |. 74 0A          JE SHORT client_b.00490AF5
+	* 00490AEB  |. B9 DCB59000    MOV ECX,client_b.0090B5DC              ;  ASCII "Unacceptable name."
+	* 00490AF0  |. E9 C6010000    JMP client_b.00490CBB
+	* ...
+	* 00490CB6  |> B9 B8B59000    MOV ECX,client_b.0090B5B8              ;  ASCII "Your character name is too short."
+	*
+	* the texts are passed in ECX, not pushed, and the short names check jumps to the message
+	* find the TEST EAX,EAX - JE right before MOV ECX,<"Unacceptable name.">, patch it to CMP as usual,
+	* and the CMP <reg>,2 - JL above it that jumps to MOV ECX,<"...too short.">
+	* the JL (0F 8C XX XX XX XX) becomes 6 NOPs
+	*/
 	unsigned char ShortSig[7] = { 0x83, 0xF9, 0x02, 0x73, 0xCC, 0x50, 0x50 };
 	unsigned char ShortSig2[4] = { 0x83, 0xCC, 0x02, 0x7D };
+	unsigned char ShortSig3[5] = { 0x83, 0xCC, 0x02, 0x0F, 0x8C };
 	unsigned char CoolSig[3] = { 0x85, 0xC0, 0x74 };
 	unsigned int ShortPos = -1, CoolPos = -1, ShortrefPos = -1;
+	unsigned int TooshortPos = -1, UnacceptPos = -1;
+	int Which = 0;
 
     ShortPos = FleXSearch(ShortSig, ClientBuf, sizeof(ShortSig), ClientSize, 0, 0xCC, 1);
 
@@ -959,6 +1040,34 @@ void RemoveNameProtection(void)
 			if(ShortPos >= ShortrefPos)
 				ShortPos = -1;
 		}
+	}
+
+	if(ShortPos == -1)
+	{
+		/* 7.0.119+ clients */
+		TooshortPos = GetTextRefOp(ClientBuf, ClientSize, ImageBase, "Your character name is too short.", TRUE, 0xB9, 1);
+		for(Which = 1; (int)TooshortPos >= 0 && (int)(UnacceptPos = GetTextRefOp(ClientBuf, ClientSize, ImageBase, "Unacceptable name.", TRUE, 0xB9, Which)) >= 0; Which++)
+		{
+			/* TEST EAX,EAX - JE SHORT XX - MOV ECX,<"Unacceptable name."> */
+			if(UnacceptPos < 0x40 || !FleXMatch(CoolSig, ClientBuf, sizeof(CoolSig), ClientSize, UnacceptPos - 4, 0x100))
+				continue;
+
+			/* CMP <reg>,2 - JL <MOV ECX,"Your character name is too short."> in the 64 bytes above */
+			ShortPos = FleXSearch(ShortSig3, ClientBuf, sizeof(ShortSig3), ClientSize, UnacceptPos - 0x40, 0xCC, 1);
+			if(ShortPos >= UnacceptPos || ShortPos + sizeof(ShortSig3) + 4 + *(int*)(ClientBuf + ShortPos + sizeof(ShortSig3)) != TooshortPos)
+				continue;
+
+			/* the JL never jumps */
+			memset(ClientBuf + ShortPos + 3, 0x90, 6);
+			TextBoxCat(CurWnd, TEXT_DUMP, "Special names: Patched with nop @%X\r\n", ShortPos + 3);
+
+			/* change the TEST (0x85) to CMP (0x3B) */
+			ClientBuf[UnacceptPos - 4] = 0x3B;
+			TextBoxCat(CurWnd, TEXT_DUMP, "Special names: Patched with cmp @%X\r\n", UnacceptPos - 4);
+			return;
+		}
+
+		ShortPos = -1;
 	}
 
 	CoolPos = FleXSearch(CoolSig, ClientBuf, sizeof(CoolSig), ClientSize, ShortPos, 0x100, 1);
@@ -980,6 +1089,50 @@ void RemoveNameProtection(void)
 	return;
 }
 
+/*
+* client 7.0.119.0
+* 004347C0  |. 8D0439         LEA EAX,DWORD PTR DS:[ECX+EDI]
+* 004347C3  |. 3D 00000100    CMP EAX,10000
+* 004347C8  |. 7E 27          JLE SHORT client_b.004347F1
+* ...                                                                 ;  the send buffer is full
+* 004347F1  |> 833D FC92D700 >CMP DWORD PTR DS:[D792FC],0
+* 004347F8  |. 75 1A          JNZ SHORT client_b.00434814             ;  copy to the send buffer as is
+* 004347FA  |. 83BE A4000000 >CMP DWORD PTR DS:[ESI+A4],0             ;  game server? (twofish)
+* 00434801  |. 75 11          JNZ SHORT client_b.00434814
+* 00434803  |. 57             PUSH EDI
+* 00434804  |. FF75 08        PUSH DWORD PTR SS:[EBP+8]
+* 00434807  |. 8BCE           MOV ECX,ESI
+* 00434809  |. E8 12FFFFFF    CALL client_b.00434720                  ;  login encryption
+*
+* the JG became a JLE to the checks. there's another CMP EAX,10000-JLE in these clients,
+* so return the one whose JLE lands on CMP DWORD PTR DS:[XXX],0-JNZ (or -1)
+* and put the position of that JNZ in JNZPos
+*/
+int FindLoginCryptSig3(unsigned int *JNZPos)
+{
+	unsigned char CryptSig3[6] = { 0x3D, 0x00, 0x00, 0x01, 0x00, 0x7E };
+	unsigned char JNZSig3[8] = { 0x83, 0x3D, 0xCC, 0xCC, 0xCC, 0xCC, 0x00, 0x75 };
+	unsigned int CryptPos = -1, TargetPos = -1;
+	int Which = 0;
+
+	for(Which = 1; (CryptPos = FleXSearch(CryptSig3, ClientBuf, sizeof(CryptSig3), ClientSize, 0, 0x100, Which)) != -1; Which++)
+	{
+		/* the JLE's displacement is right after the sig */
+		if(CryptPos + sizeof(CryptSig3) >= ClientSize)
+			break;
+		TargetPos = CryptPos + sizeof(CryptSig3) + 1 + (signed char)ClientBuf[CryptPos + sizeof(CryptSig3)];
+
+		if(FleXMatch(JNZSig3, ClientBuf, sizeof(JNZSig3), ClientSize, TargetPos, 0xCC))
+		{
+			if(JNZPos != NULL)
+				*JNZPos = TargetPos + sizeof(JNZSig3) - 1;
+			return CryptPos;
+		}
+	}
+
+	return -1;
+}
+
 void RemoveEncryption(void)
 {
 	/* for login encryption */
@@ -990,6 +1143,8 @@ void RemoveEncryption(void)
 	/* 7.x clients: CMP ECX,10000 - JG SHORT XX - CMP DWORD PTR DS:[XXX],0 - JNZ */
 	unsigned char CryptSig2[16] = { 0x81, 0xF9, 0x00, 0x00, 0x01, 0x00, 0x7F, 0xCC, 0x83, 0x3D, 0xCC, 0xCC, 0xCC, 0xCC, 0x00, 0x75 };
 	unsigned int Crypt2Pos = -1;
+	/* 7.0.119+ clients: see FindLoginCryptSig3() */
+	unsigned int Crypt3Pos = -1, Crypt3jnzPos = -1;
 
 
 	/* for game encryption */
@@ -1001,10 +1156,15 @@ void RemoveEncryption(void)
 	/* 7.x clients: MOV EAX,[EBX+XXX] - SUB DWORD PTR SS:[ESP+XXX],1 - CMP EAX,0x100 - JE */
 	unsigned char TFGamecryptSig2[20] = { 0x8B, 0x83, 0xCC, 0xCC, 0xCC, 0xCC, 0x83, 0xAC, 0x24, 0xCC, 0xCC, 0xCC, 0xCC, 0x01, 0x3D, 0x00, 0x01, 0x00, 0x00, 0x74 };
 	unsigned char JELong[7] = { 0x0F, 0x84, 0xCC, 0x00, 0x00, 0x00, 0x55 }; /* JE XX000000 -  */
+	/* 7.0.119+ clients: MOV EAX,[EBX+XXX] - CMP EAX,0x100 - JE, the JE above is followed by PUSH ESI */
+	unsigned char TFGamecryptSig3[12] = { 0x8B, 0x83, 0xCC, 0xCC, 0xCC, 0xCC, 0x3D, 0x00, 0x01, 0x00, 0x00, 0x74 };
+	unsigned char JELong2[6] = { 0x0F, 0x84, 0xCC, 0x00, 0x00, 0x00 };
 	unsigned int TFGamecryptPos = -1, GJEPos = -1;
 
 	/* for game decryption */
 	unsigned char DecryptSig[8] = { 0x4A, 0x83, 0xCA, 0xF0, 0x42, 0x8A, 0x94, 0x32 };
+	/* 7.0.119+ clients: (AND EAX,)8000000F - JNS SHORT - DEC EAX - OR EAX,FFFFFFF0 - INC EAX - MOV AL */
+	unsigned char DecryptSig2[12] = { 0x0F, 0x00, 0x00, 0x80, 0x79, 0x05, 0xCC, 0x83, 0xCC, 0xF0, 0xCC, 0x8A };
 	unsigned char DectestSig[10] = { 0x85, 0xCC, 0x74, 0xCC, 0x33, 0xCC, 0x85, 0xCC, 0x7E, 0xCC };
 	/* 7.x clients: TEST AL,AL instead of TEST EAX,EAX */
 	unsigned char DectestSig2[10] = { 0x84, 0xCC, 0x74, 0xCC, 0x33, 0xCC, 0x85, 0xCC, 0x7E, 0xCC };
@@ -1032,6 +1192,8 @@ void RemoveEncryption(void)
 	* 00466D63  |. E8 48FFFFFF    CALL client.00466CB0                 ;  login encryption
 	*
 	* the JG is short now. patch the first JNZ (0x75) to JMP (0xEB)
+	*
+	* 7.0.119+ clients: see FindLoginCryptSig3()
 	*/
 	CryptPos = FleXSearch(CryptSig, ClientBuf, sizeof(CryptSig), ClientSize, 0, 0x100, 1);
 
@@ -1042,11 +1204,21 @@ void RemoveEncryption(void)
 	if(CryptPos == -1)
 		Crypt2Pos = FleXSearch(CryptSig2, ClientBuf, sizeof(CryptSig2), ClientSize, 0, 0xCC, 1);
 
+	if(CryptPos == -1 && Crypt2Pos == -1)
+		Crypt3Pos = FindLoginCryptSig3(&Crypt3jnzPos);
+
 	if(CryptPos == -1 && Crypt2Pos != -1)
 	{
 		ClientBuf[Crypt2Pos + sizeof(CryptSig2) - 1] = 0xEB;
 		TextBoxCat(CurWnd, TEXT_DUMP, "LCrypt: Crypt sig @%X\r\n", Crypt2Pos);
 		TextBoxCat(CurWnd, TEXT_DUMP, "LCrypt: Patched with jmp @%X\r\n", Crypt2Pos + sizeof(CryptSig2) - 1);
+	}
+	else if(CryptPos == -1 && Crypt3Pos != -1)
+	{
+		/* 7.0.119+ clients: the same JNZ (0x75 -> 0xEB), but it's where the JLE lands */
+		ClientBuf[Crypt3jnzPos] = 0xEB;
+		TextBoxCat(CurWnd, TEXT_DUMP, "LCrypt: Crypt sig @%X\r\n", Crypt3Pos);
+		TextBoxCat(CurWnd, TEXT_DUMP, "LCrypt: Patched with jmp @%X\r\n", Crypt3jnzPos);
 	}
 	/* if this is an OSI UO client, shouldnt happen AT ALL */
 	else if(CryptPos == -1)
@@ -1125,6 +1297,23 @@ void RemoveEncryption(void)
 	* 0048CBA3  |. 74 12          |JE SHORT client.0048CBB7
 	*
 	* the loop uses EAX and has a SUB in the middle, the JE above it is the same
+	*
+	* client 7.0.119.0
+	* 0045F09C  |. 8B45 0C        MOV EAX,DWORD PTR SS:[EBP+C]          ;  len
+	* 0045F09F  |. 53             PUSH EBX
+	* 0045F0A0  |. 8BD9           MOV EBX,ECX
+	* 0045F0A2  |. 85C0           TEST EAX,EAX
+	* 0045F0A4  |. 0F84 8D000000  JE client_b.0045F137
+	* 0045F0AA  |. 56             PUSH ESI
+	* 0045F0AB  |. 57             PUSH EDI
+	* 0045F0AC  |. 0F1F40 00      NOP DWORD PTR DS:[EAX]
+	* 0045F0B0  |> 48             /DEC EAX
+	* 0045F0B1  |. 8945 0C        |MOV DWORD PTR SS:[EBP+C],EAX
+	* 0045F0B4  |. 8B83 4C120000  |MOV EAX,DWORD PTR DS:[EBX+124C]
+	* 0045F0BA  |. 3D 00010000    |CMP EAX,100
+	* 0045F0BF  |. 74 10          |JE SHORT client_b.0045F0D1
+	*
+	* the SUB is a DEC at the top of the loop now, and PUSH ESI follows the JE
 	*/
 
 	TFGamecryptPos = FleXSearch(TFGamecryptSig, ClientBuf, sizeof(TFGamecryptSig), ClientSize, 0, 0xCC, 1);
@@ -1135,6 +1324,15 @@ void RemoveEncryption(void)
 		/* 7.x clients, the JE must be within the 32 bytes above the loop */
 		TFGamecryptPos = FleXSearch(TFGamecryptSig2, ClientBuf, sizeof(TFGamecryptSig2), ClientSize, 0, 0xCC, 1);
 		GJEPos = FleXSearch(JELong, ClientBuf, sizeof(JELong), ClientSize, TFGamecryptPos - 0x20, 0xCC, 1);
+		if(GJEPos >= TFGamecryptPos)
+			GJEPos = -1;
+	}
+
+	if(TFGamecryptPos == -1)
+	{
+		/* 7.0.119+ clients, same thing */
+		TFGamecryptPos = FleXSearch(TFGamecryptSig3, ClientBuf, sizeof(TFGamecryptSig3), ClientSize, 0, 0xCC, 1);
+		GJEPos = FleXSearch(JELong2, ClientBuf, sizeof(JELong2), ClientSize, TFGamecryptPos - 0x20, 0xCC, 1);
 		if(GJEPos >= TFGamecryptPos)
 			GJEPos = -1;
 	}
@@ -1178,6 +1376,23 @@ void RemoveEncryption(void)
 	*
 	* the TEST is 8 bit now, crack it to CMP AL,AL (84 -> 3A)
 	* the TEST must be above the sig, otherwise it's something else
+	*
+	* client 7.0.119.0
+	* 00434CCF  |. E8 4CFFFFFF    CALL client_b.00434C20               ;  is the decryption on?
+	* 00434CD4  |. 84C0           TEST AL,AL
+	* 00434CD6  |. 74 3B          JE SHORT client_b.00434D13
+	* 00434CD8  |. 33D2           XOR EDX,EDX
+	* 00434CDA  |. 85FF           TEST EDI,EDI
+	* 00434CDC  |. 7E 35          JLE SHORT client_b.00434D13
+	* ...
+	* 00434CEF  |. 25 0F000080    |AND EAX,8000000F
+	* 00434CF4  |. 79 05          |JNS SHORT client_b.00434CFB
+	* 00434CF6  |. 48             |DEC EAX
+	* 00434CF7  |. 83C8 F0        |OR EAX,FFFFFFF0
+	* 00434CFA  |. 40             |INC EAX
+	* 00434CFB  |> 8A8430 34130A0>|MOV AL,BYTE PTR DS:[EAX+ESI+A1334]
+	*
+	* the same TEST AL,AL, only the sig uses EAX. look for it only if the old sig isn't there
 	*/
 
 	/* find 4A 83 CA F0 42 8A 94 32 */
@@ -1188,6 +1403,15 @@ void RemoveEncryption(void)
 		DectestPos = FleXSearch(DectestSig2, ClientBuf, sizeof(DectestSig2), ClientSize, DecryptPos - 0x100, 0xCC, 1);
 	if(DectestPos >= DecryptPos)
 		DectestPos = -1;
+
+	if(DecryptPos == -1)
+	{
+		/* 7.0.119+ clients */
+		DecryptPos = FleXSearch(DecryptSig2, ClientBuf, sizeof(DecryptSig2), ClientSize, 0, 0xCC, 1);
+		DectestPos = FleXSearch(DectestSig2, ClientBuf, sizeof(DectestSig2), ClientSize, DecryptPos - 0x100, 0xCC, 1);
+		if(DectestPos >= DecryptPos)
+			DectestPos = -1;
+	}
 
 	if(DecryptPos == -1 || DectestPos == -1)
 		TextBoxCat(CurWnd, TEXT_DUMP, "GDecrypt: Could not find MD5 decryption %X %X \r\n", DecryptPos, DectestPos);
@@ -1218,9 +1442,28 @@ void RemoveMacroDelay(void)
 	*
 	* find the reference to "You must sait to perform another action."
 	* and patch the JE (0x74) to JMP (0xEB)
+	*
+	* client 7.0.119.0
+	* 006ABA00  |. 833D 9486D700 >CMP DWORD PTR DS:[D78694],0
+	* 006ABA07  |. 74 5E          JE SHORT client_b.006ABA67
+	* 006ABA09  |. 833D AC80B000 >CMP DWORD PTR DS:[B080AC],0
+	* 006ABA10  |. 0F84 D6020000  JE client_b.006ABCEC
+	* 006ABA16  |. 68 00180000    PUSH 1800
+	* ...                                                                 ;  allocates the message
+	* 006ABA41  |. 85C0           TEST EAX,EAX
+	* 006ABA43  |. 74 16          JE SHORT client_b.006ABA5B
+	* 006ABA45  |. 6A 00          PUSH 0
+	* 006ABA47  |. 6A 00          PUSH 0
+	* 006ABA49  |. 6A 03          PUSH 3
+	* 006ABA4B  |. 6A 00          PUSH 0
+	* 006ABA4D  |. 68 240F9300    PUSH client_b.00930F24                  ;  ASCII "You must wait to perform another action."
+	*
+	* the check is further up, find the first CMP DWORD PTR DS:[XXX],0 - JE in the 96 bytes
+	* above the PUSH that jumps past it, and patch that JE (0x74) to JMP (0xEB)
 	*/
 
-	unsigned int WaitRef = -1;
+	unsigned char BusySig[8] = { 0x83, 0x3D, 0xCC, 0xCC, 0xCC, 0xCC, 0x00, 0x74 };
+	unsigned int WaitRef = -1, BusyPos = -1;
 
 	WaitRef = GetTextRef(ClientBuf, ClientSize, ImageBase, "You must wait to perform another action.", TRUE, 1);
 
@@ -1232,6 +1475,18 @@ void RemoveMacroDelay(void)
 
 	if(ClientBuf[WaitRef - 2] != 0x74)
 	{
+		/* 7.0.119+ clients */
+		if(WaitRef >= 0x60)
+		{
+			BusyPos = FleXSearch(BusySig, ClientBuf, sizeof(BusySig), ClientSize, WaitRef - 0x60, 0xCC, 1);
+			if(BusyPos < WaitRef && BusyPos + sizeof(BusySig) + 1 + (signed char)ClientBuf[BusyPos + sizeof(BusySig)] > WaitRef)
+			{
+				ClientBuf[BusyPos + sizeof(BusySig) - 1] = 0xEB;
+				TextBoxCat(CurWnd, TEXT_DUMP, "Macro delay: Patched with jmp @%X\r\n", BusyPos + sizeof(BusySig) - 1);
+				return;
+			}
+		}
+
 		TextBoxCat(CurWnd, TEXT_DUMP, "Macro delay: The opcode (%c) before the ref @%X is not a JE!\r\n", ClientBuf[WaitRef - 2], WaitRef);
 		return;
 	}
@@ -1276,13 +1531,36 @@ void RemoveStaminaCheck(void)
 	*
 	* same check with ECX, but the CMP reads the full stamina from memory
 	* so it can't become CMP EAX,EAX. patch the JE (0x74) to JMP (0xEB) instead
+	*
+	* client 7.0.119.0
+	* 006C22AA  |. 85D2           |TEST EDX,EDX
+	* 006C22AC  |. 0F84 1C030000  |JE client_b.006C25CE
+	* 006C22B2  |. 0F57C0         |XORPS XMM0,XMM0
+	* 006C22B5  |. 660F1344243>   |MOVLPD QWORD PTR SS:[ESP+30],XMM0
+	* 006C22BB  |. 7E 0F          |JLE SHORT client_b.006C22CC
+	* 006C22BD  |. 660F1344243>   |MOVLPD QWORD PTR SS:[ESP+30],XMM0
+	* 006C22C3  |. 83FA 02        |CMP EDX,2
+	* 006C22C6  |. 0F8E 7A030000  |JLE client_b.006C2646
+	* ...
+	* 006C25CE  |> 8B0D 24AFDA00  |MOV ECX,DWORD PTR DS:[DAAF24]
+	* 006C25D4  |. 8B81 54030000  |MOV EAX,DWORD PTR DS:[ECX+354]
+	* 006C25DA  |. 3B81 58030000  |CMP EAX,DWORD PTR DS:[ECX+358]
+	* 006C25E0  |. 74 60          |JE SHORT client_b.006C2642
+	*
+	* the stamina check moved away, the JE jumps to it. find the CMP <reg>,2 - JLE,
+	* the TEST <reg>,<reg> - JE above it, and patch the JE (0x74) where that JE lands to JMP (0xEB)
 	*/
 
 	unsigned char StaminacheckSig[11] = { 0x74, 0xCC, 0x7E, 0xCC, 0x83, 0xF8, 0x02, 0x7F, 0xCC, 0xEB, 0xCC };
 	unsigned char CmpSig[3] = { 0x3B, 0xCC, 0x74 };
 	/* 7.x clients: the check above with any register, MOV reg,[reg+XXX] - CMP reg,[reg+XXX] - JE */
 	unsigned char StaminacheckSig2[24] = { 0x74, 0xCC, 0x7E, 0xCC, 0x83, 0xCC, 0x02, 0x7F, 0xCC, 0xEB, 0xCC, 0x8B, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x3B, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x74 };
-	unsigned int StaminacheckPos = -1, CmpPos = -1;
+	/* 7.0.119+ clients: CMP reg,2 - JLE, TEST reg,reg - JE above it, the JE lands on MOV ECX,[XXX] - MOV reg,[reg+XXX] - CMP reg,[reg+XXX] - JE */
+	unsigned char NotorietySig[5] = { 0x83, 0xCC, 0x02, 0x0F, 0x8E };
+	unsigned char TestJESig[4] = { 0x85, 0xCC, 0x0F, 0x84 };
+	unsigned char StaminacheckSig3[19] = { 0x8B, 0x0D, 0xCC, 0xCC, 0xCC, 0xCC, 0x8B, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x3B, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x74 };
+	unsigned int StaminacheckPos = -1, CmpPos = -1, NotorietyPos = -1, TestJEPos = -1;
+	int Which = 0;
 
 	StaminacheckPos = FleXSearch(StaminacheckSig, ClientBuf, sizeof(StaminacheckSig), ClientSize, 0, 0xCC, 1);
 
@@ -1295,6 +1573,31 @@ void RemoveStaminaCheck(void)
 			TextBoxCat(CurWnd, TEXT_DUMP, "Hooligan: patched with jmp @%X\r\n", StaminacheckPos + sizeof(StaminacheckSig2) - 1);
 			return;
 		}
+	}
+
+	if(StaminacheckPos == -1)
+	{
+		/* 7.0.119+ clients */
+		for(Which = 1; (NotorietyPos = FleXSearch(NotorietySig, ClientBuf, sizeof(NotorietySig), ClientSize, 0, 0xCC, Which)) != -1; Which++)
+		{
+			/* the TEST - JE in the 32 bytes above */
+			if(NotorietyPos < 0x20)
+				continue;
+			TestJEPos = FleXSearch(TestJESig, ClientBuf, sizeof(TestJESig), ClientSize, NotorietyPos - 0x20, 0xCC, 1);
+			if(TestJEPos >= NotorietyPos)
+				continue;
+
+			/* where the JE lands */
+			StaminacheckPos = TestJEPos + sizeof(TestJESig) + 4 + *(int*)(ClientBuf + TestJEPos + sizeof(TestJESig));
+			if(FleXMatch(StaminacheckSig3, ClientBuf, sizeof(StaminacheckSig3), ClientSize, StaminacheckPos, 0xCC))
+			{
+				ClientBuf[StaminacheckPos + sizeof(StaminacheckSig3) - 1] = 0xEB;
+				TextBoxCat(CurWnd, TEXT_DUMP, "Hooligan: patched with jmp @%X\r\n", StaminacheckPos + sizeof(StaminacheckSig3) - 1);
+				return;
+			}
+		}
+
+		StaminacheckPos = -1;
 	}
 
 	CmpPos = FleXSearch(CmpSig, ClientBuf, sizeof(CmpSig), ClientSize, StaminacheckPos, 0xCC, 1);
@@ -1346,11 +1649,28 @@ void RemoveSpamCheck(void)
 	*
 	* make CanSpeak() always say yes, for both functions at once:
 	* MOV ECX,DWORD PTR DS:[XXX] becomes MOV EAX,1 - RETN (8B 0D XX XX XX XX -> B8 01 00 00 00 C3)
+	*
+	* client 7.0.119.0
+	* CanSpeak() is inlined in both functions, the unicode one:
+	* 0075B7BD  |> A1 5C92D700    MOV EAX,DWORD PTR DS:[D7925C]          ;  speech counter
+	* 0075B7C2  |. 3B05 B46EA400  CMP EAX,DWORD PTR DS:[A46EB4]          ;  SpamLimit
+	* 0075B7C8  |. 7D 18          JGE SHORT client_b.0075B7E2
+	* 0075B7CA  |. FF75 08        PUSH DWORD PTR SS:[EBP+8]
+	* 0075B7CD  |. E8 8EFEFFFF    CALL client_b.0075B660                 ;  send it
+	* 0075B7D2  |. 83C4 04        ADD ESP,4
+	* 0075B7D5  |. 0135 5C92D700  ADD DWORD PTR DS:[D7925C],ESI          ;  counter += length
+	* ...
+	* 0075B7E2  |> E8 C9DFF6FF    CALL client_b.006C97B0                 ;  "[Spam detected, speech queued for "
+	*
+	* find the function that says "[Spam detected...", and in each of its callers
+	* the CMP EAX,DWORD PTR DS:[XXX] - JGE SHORT that jumps to the CALL. the JGE (7D XX) becomes NOP NOP
 	*/
 
 	unsigned char CanspeakSig[18] = { 0x8B, 0x0D, 0xCC, 0xCC, 0xCC, 0xCC, 0x33, 0xC0, 0x3B, 0x0D, 0xCC, 0xCC, 0xCC, 0xCC, 0x0F, 0x9C, 0xC0, 0xC3 };
 	unsigned char ReturnTrue[6] = { 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3 };
 	unsigned int SpamrefPos = -1, CanspeakPos = -1;
+	unsigned int SpamfuncPos = -1, CallPos = -1, JGEPos = -1;
+	int Which = 0, Patched = 0;
 
 	/* no spam message, no spam check */
 	SpamrefPos = GetTextRef(ClientBuf, ClientSize, ImageBase, "[Spam detected, speech queued for ", TRUE, 1);
@@ -1363,7 +1683,27 @@ void RemoveSpamCheck(void)
 	CanspeakPos = FleXSearch(CanspeakSig, ClientBuf, sizeof(CanspeakSig), ClientSize, 0, 0xCC, 1);
 	if(CanspeakPos == -1)
 	{
-		TextBoxCat(CurWnd, TEXT_DUMP, "Spam check: Could not find the CanSpeak signature\r\n");
+		/* 7.0.119+ clients */
+		SpamfuncPos = GetFunctionByRef(ClientBuf, ClientSize, SpamrefPos);
+		for(Which = 1; SpamfuncPos != -1 && (CallPos = GetFunctionRef(ClientBuf, ClientSize, SpamfuncPos, Which)) != -1; Which++)
+		{
+			/* the JGE that lands on the CALL, in the 64 bytes above */
+			for(JGEPos = CallPos - 2; JGEPos >= 6 && JGEPos + 0x40 > CallPos; JGEPos--)
+			{
+				if(ClientBuf[JGEPos] == 0x7D && JGEPos + 2 + (signed char)ClientBuf[JGEPos + 1] == CallPos &&
+					ClientBuf[JGEPos - 6] == 0x3B && ClientBuf[JGEPos - 5] == 0x05)
+				{
+					ClientBuf[JGEPos] = 0x90;
+					ClientBuf[JGEPos + 1] = 0x90;
+					TextBoxCat(CurWnd, TEXT_DUMP, "Spam check: Patched with nop @%X\r\n", JGEPos);
+					Patched++;
+					break;
+				}
+			}
+		}
+
+		if(Patched == 0)
+			TextBoxCat(CurWnd, TEXT_DUMP, "Spam check: Could not find the CanSpeak signature\r\n");
 		return;
 	}
 
@@ -1375,7 +1715,7 @@ void RemoveSpamCheck(void)
 
 void AddNecroLogo(void)
 {
-	/* find "UO Version %s" and write "Necr0Potenc3" on top of it ;) */
+	/* find "UO Version %s" and write "ilpersi" on top of it ;) */
 
 	unsigned int VersionPos = -1;
 
@@ -1384,7 +1724,7 @@ void AddNecroLogo(void)
 	if(VersionPos == -1)
 		TextBoxCat(CurWnd, TEXT_DUMP, "Logo: Couldn't find \"UO Version %%s\"... the logo can't be added :(\r\n");
 	else
-		strcpy(ClientBuf + VersionPos, "Necr0Potenc3");
+		strcpy(ClientBuf + VersionPos, "ilpersi");
 
 	return;
 }

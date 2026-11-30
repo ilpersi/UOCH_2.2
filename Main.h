@@ -35,6 +35,7 @@ void RemoveMultiProtection(void);
 BOOL RemoveMultiPrompt(void);
 void RemoveNightCheck(void);
 void RemoveNameProtection(void);
+int FindLoginCryptSig3(unsigned int *JNZPos);
 void RemoveEncryption(void);
 void RemoveMacroDelay(void);
 void RemoveStaminaCheck(void);

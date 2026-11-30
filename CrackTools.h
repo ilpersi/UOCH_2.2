@@ -26,7 +26,11 @@ int GetFunctionRef(BYTE *Buf, DWORD BufSize, DWORD Function, DWORD Which);
 int GetFunctionUnsafe(BYTE *Buf, DWORD BufSize, DWORD PosInFunction, DWORD NOPCount);
 int FindCave(BYTE *Buf, DWORD BufSize, DWORD StartAt, DWORD CaveSize);
 int GetTextRef(BYTE *Buf, DWORD BufSize, DWORD ImageBase, const char *Text, BOOL Exact, int Which);
+int GetTextRefOp(BYTE *Buf, DWORD BufSize, DWORD ImageBase, const char *Text, BOOL Exact, BYTE Opcode, int Which);
+DWORD OffsetToRva(BYTE *Buf, DWORD BufSize, DWORD Offset);
+DWORD RvaToOffset(BYTE *Buf, DWORD BufSize, DWORD Rva);
 int FleXSearch(BYTE *Src, BYTE *Buf, DWORD SrcSize, DWORD BufSize, DWORD StartAt, int FlexByte, DWORD Which);
+BOOL FleXMatch(BYTE *Src, BYTE *Buf, DWORD SrcSize, DWORD BufSize, DWORD Pos, int FlexByte);
 BYTE ByteNotInBuf(BYTE *Buf, DWORD BufSize);
 
 #endif
